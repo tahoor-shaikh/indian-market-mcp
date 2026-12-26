@@ -13,6 +13,8 @@ def register(mcp: FastMCP):
         Example: get_index("NIFTY 50")"""
         data = await nse.get_index_data(name)
         metadata = data.get("metadata", {})
+        if metadata.get("last") is None:
+            raise ValueError(data.get("error") or f"No data available for index {name}")
         advance = data.get("advance", {})
         return {
             "index": name,
@@ -45,11 +47,14 @@ def register(mcp: FastMCP):
                 "day_high": s.get("dayHigh"),
                 "day_low": s.get("dayLow"),
             })
+        if not stocks:
+            raise ValueError(f"Constituents of {name} are unavailable from NSE right now")
         return stocks
 
     @mcp.tool()
     async def get_all_indices() -> list[dict]:
-        """Get all NSE indices with current values — Nifty 50, Bank Nifty, sectoral indices etc."""
+        """Get all NSE indices with current values — Nifty 50, Bank Nifty, sectoral indices etc.
+        If NSE is unavailable, returns only the main indices, from Yahoo Finance."""
         data = await nse.get_all_indices()
         indices = []
         for idx in data.get("data", []):

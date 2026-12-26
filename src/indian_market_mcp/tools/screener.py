@@ -35,6 +35,8 @@ def register(mcp: FastMCP):
         Example: screen_stocks(min_price=100, max_price=500, min_change_percent=2, sort_by="change_percent")"""
         data = await nse.get_index_data(index)
         stocks = data.get("data", [])
+        if not stocks:
+            raise ValueError(f"Stock list for {index} is unavailable from NSE right now")
         results = []
 
         for s in stocks:

@@ -46,37 +46,58 @@ async def get_quote(symbol: str) -> dict:
     try:
         return await _fetch("quote-equity", {"symbol": symbol.upper()})
     except Exception:
-        return await _yf_quote(symbol)
+        return await asyncio.to_thread(_yf_quote, symbol)
 
 
-async def _yf_quote(symbol: str) -> dict:
+def _yf_chart_quote(ticker: str) -> dict:
+    """Latest session's prices from Yahoo's price-history endpoint.
+
+    Yahoo refuses its company-info endpoint (Ticker.info) on some cloud hosts and
+    returns blanks; price history still works there. Raises if there is no data.
+    """
     import yfinance as yf
-    ticker = yf.Ticker(f"{symbol.upper()}.NS")
-    info = ticker.info
+    t = yf.Ticker(ticker)
+    df = t.history(period="5d", auto_adjust=False)
+    if not df.empty:
+        df = df.dropna(subset=["Close"])
+    if df.empty:
+        raise ValueError(f"No price data available for {ticker}")
+    meta = t.history_metadata or {}
+    row = df.iloc[-1]
+    last = round(float(row["Close"]), 2)
+    # chartPreviousClose is the close before the whole range, not before the last
+    # session, so it is only usable when Yahoo returns a single row.
+    prev = df["Close"].iloc[-2] if len(df) > 1 else meta.get("chartPreviousClose")
+    prev = round(float(prev), 2) if prev else None
     return {
-        "info": {
-            "companyName": info.get("longName", info.get("shortName", "")),
-            "industry": info.get("industry", ""),
-            "symbol": symbol.upper(),
-        },
+        "name": meta.get("longName") or meta.get("shortName") or "",
+        "last": last,
+        "previousClose": prev,
+        "change": round(last - prev, 2) if prev else None,
+        "pChange": round((last - prev) / prev * 100, 2) if prev else None,
+        "open": round(float(row["Open"]), 2),
+        "high": round(float(row["High"]), 2),
+        "low": round(float(row["Low"]), 2),
+        "volume": int(row["Volume"]),
+        "yearHigh": meta.get("fiftyTwoWeekHigh"),
+        "yearLow": meta.get("fiftyTwoWeekLow"),
+    }
+
+
+def _yf_quote(symbol: str) -> dict:
+    q = _yf_chart_quote(f"{symbol.upper()}.NS")
+    return {
+        "info": {"companyName": q["name"], "symbol": symbol.upper()},
         "priceInfo": {
-            "lastPrice": info.get("regularMarketPrice") or info.get("currentPrice"),
-            "change": info.get("regularMarketChange"),
-            "pChange": info.get("regularMarketChangePercent"),
-            "open": info.get("regularMarketOpen") or info.get("open"),
-            "close": info.get("regularMarketPreviousClose") or info.get("previousClose"),
-            "intraDayHighLow": {
-                "max": info.get("regularMarketDayHigh") or info.get("dayHigh"),
-                "min": info.get("regularMarketDayLow") or info.get("dayLow"),
-            },
-            "weekHighLow": {
-                "max": info.get("fiftyTwoWeekHigh"),
-                "min": info.get("fiftyTwoWeekLow"),
-            },
+            "lastPrice": q["last"],
+            "change": q["change"],
+            "pChange": q["pChange"],
+            "open": q["open"],
+            "close": q["previousClose"],
+            "intraDayHighLow": {"max": q["high"], "min": q["low"]},
+            "weekHighLow": {"max": q["yearHigh"], "min": q["yearLow"]},
         },
-        "securityWiseDP": {
-            "quantityTraded": info.get("regularMarketVolume") or info.get("volume"),
-        },
+        "securityWiseDP": {"quantityTraded": q["volume"]},
     }
 
 
@@ -135,7 +156,65 @@ async def get_option_chain_equity(symbol: str) -> dict:
         return {"records": {"expiryDates": [], "data": []}, "filtered": {"CE": {"totOI": 0}, "PE": {"totOI": 0}, "data": []}, "error": "Option chain temporarily unavailable from NSE. Works during market hours."}
 
 
-# ── Index Data (NSE blocked → extract from allIndices) ───────
+# ── Index Data (NSE blocked → extract from allIndices, then Yahoo) ──
+
+# NSE index name → Yahoo symbol, for when NSE refuses the request
+YF_INDICES = {
+    "NIFTY 50": "^NSEI",
+    "NIFTY NEXT 50": "^NSMIDCP",
+    "NIFTY 100": "^CNX100",
+    "NIFTY 200": "^CNX200",
+    "NIFTY 500": "^CRSLDX",
+    "NIFTY MIDCAP 50": "^NSEMDCP50",
+    "NIFTY MIDCAP 100": "NIFTY_MIDCAP_100.NS",
+    "NIFTY MIDCAP SELECT": "NIFTY_MID_SELECT.NS",
+    "NIFTY SMALLCAP 100": "^CNXSC",
+    "NIFTY BANK": "^NSEBANK",
+    "NIFTY PRIVATE BANK": "NIFTY_PVT_BANK.NS",
+    "NIFTY PSU BANK": "^CNXPSUBANK",
+    "NIFTY FINANCIAL SERVICES": "NIFTY_FIN_SERVICE.NS",
+    "NIFTY IT": "^CNXIT",
+    "NIFTY AUTO": "^CNXAUTO",
+    "NIFTY PHARMA": "^CNXPHARMA",
+    "NIFTY HEALTHCARE INDEX": "NIFTY_HEALTHCARE.NS",
+    "NIFTY FMCG": "^CNXFMCG",
+    "NIFTY CONSUMER DURABLES": "NIFTY_CONSR_DURBL.NS",
+    "NIFTY METAL": "^CNXMETAL",
+    "NIFTY OIL & GAS": "NIFTY_OIL_AND_GAS.NS",
+    "NIFTY ENERGY": "^CNXENERGY",
+    "NIFTY REALTY": "^CNXREALTY",
+    "NIFTY MEDIA": "^CNXMEDIA",
+    "NIFTY INFRASTRUCTURE": "^CNXINFRA",
+    "INDIA VIX": "^INDIAVIX",
+}
+
+
+async def _yf_all_indices() -> dict:
+    limit = asyncio.Semaphore(5)
+
+    async def one(name: str, ticker: str) -> dict | None:
+        async with limit:
+            try:
+                q = await asyncio.to_thread(_yf_chart_quote, ticker)
+            except Exception:
+                return None
+        return {
+            "index": name,
+            "last": q["last"],
+            "variation": q["change"],
+            "percentChange": q["pChange"],
+            "open": q["open"],
+            "high": q["high"],
+            "low": q["low"],
+            "previousClose": q["previousClose"],
+        }
+
+    rows = await asyncio.gather(*(one(n, s) for n, s in YF_INDICES.items()))
+    rows = [r for r in rows if r]
+    if not rows:
+        raise Exception("Index data unavailable from both NSE and Yahoo Finance")
+    return {"data": rows}
+
 
 @cached(ttl=60)
 async def get_index_data(index: str) -> dict:
@@ -163,7 +242,10 @@ async def get_index_data(index: str) -> dict:
 
 @cached(ttl=300)
 async def get_all_indices() -> dict:
-    return await _fetch("allIndices")
+    try:
+        return await _fetch("allIndices")
+    except Exception:
+        return await _yf_all_indices()
 
 
 # ── FII/DII (NSE blocked → use moneycontrol or return empty) ─
@@ -281,12 +363,42 @@ async def get_index_historical(index: str, from_date: str = "", to_date: str = "
     try:
         return await _fetch("historical/indicesHistory", params)
     except Exception:
-        return {"data": {"indexCloseOnlineRecords": []}, "error": "Index history temporarily unavailable."}
+        return await asyncio.to_thread(_yf_index_historical, index, from_date, to_date)
+
+
+def _yf_index_historical(index: str, from_date: str = "", to_date: str = "") -> dict:
+    import yfinance as yf
+    from datetime import datetime, timedelta
+
+    empty = {"data": {"indexCloseOnlineRecords": []}}
+    ticker = YF_INDICES.get(index.upper())
+    if not ticker:
+        return {**empty, "error": f"No history available for index {index}. Available: {', '.join(YF_INDICES)}"}
+    kwargs = {"period": "6mo"}
+    if from_date and to_date:
+        start = datetime.strptime(from_date, "%d-%m-%Y")
+        end = datetime.strptime(to_date, "%d-%m-%Y") + timedelta(days=1)  # Yahoo excludes the end date
+        kwargs = {"start": start.strftime("%Y-%m-%d"), "end": end.strftime("%Y-%m-%d")}
+    df = yf.Ticker(ticker).history(auto_adjust=False, **kwargs)
+    if df.empty:
+        return {**empty, "error": f"Yahoo Finance has no history for {index} in this period."}
+    records = [
+        {
+            "EOD_INDEX_NAME": index.upper(),
+            "EOD_TIMESTAMP": idx.strftime("%Y-%m-%d"),
+            "EOD_OPEN_INDEX_VAL": round(float(row["Open"]), 2),
+            "EOD_HIGH_INDEX_VAL": round(float(row["High"]), 2),
+            "EOD_LOW_INDEX_VAL": round(float(row["Low"]), 2),
+            "EOD_CLOSE_INDEX_VAL": round(float(row["Close"]), 2),
+        }
+        for idx, row in df.iterrows()
+    ]
+    return {"data": {"indexCloseOnlineRecords": records}}
 
 
 @cached(ttl=120)
 async def get_sector_performance() -> dict:
-    return await _fetch("allIndices")
+    return await get_all_indices()
 
 
 @cached(ttl=120)
@@ -340,10 +452,7 @@ async def get_announcements(index: str = "equities", symbol: str = "") -> dict:
 
 @cached(ttl=300)
 async def get_nifty500_list() -> dict:
-    try:
-        return await _fetch("equity-stockIndices", {"index": "NIFTY 500"})
-    except Exception:
-        return await get_all_indices()
+    return await _fetch("equity-stockIndices", {"index": "NIFTY 500"})
 
 
 @cached(ttl=600)
