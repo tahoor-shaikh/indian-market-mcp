@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: indian-market-mcp
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: deploy
+    healthCheckPath: /health
+    envVars:
+      - key: MCP_TRANSPORT
+        value: http
+      - key: MCP_PATH
+        sync: false

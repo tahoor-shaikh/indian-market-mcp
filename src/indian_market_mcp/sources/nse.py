@@ -257,7 +257,7 @@ def _yf_historical(symbol: str, from_date: str = "", to_date: str = "") -> dict:
                 "start": f"{parts_from[2]}-{parts_from[1]}-{parts_from[0]}",
                 "end": f"{parts_to[2]}-{parts_to[1]}-{parts_to[0]}",
             }
-    df = ticker.history(**kwargs)
+    df = ticker.history(auto_adjust=False, **kwargs)
     data = []
     for idx, row in df.iterrows():
         data.append({

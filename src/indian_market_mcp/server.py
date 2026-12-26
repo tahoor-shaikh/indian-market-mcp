@@ -6,8 +6,16 @@ from mcp.server.fastmcp import FastMCP
 mcp = FastMCP(
     "Indian Market MCP",
     host=os.environ.get("MCP_HOST", "0.0.0.0"),
-    port=int(os.environ.get("MCP_PORT", "8000")),
+    port=int(os.environ.get("PORT") or os.environ.get("MCP_PORT", "8000")),
+    streamable_http_path=os.environ.get("MCP_PATH", "/mcp"),
+    stateless_http=True,
 )
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request):
+    from starlette.responses import PlainTextResponse
+    return PlainTextResponse("ok")
 
 from .tools import stocks, derivatives, indices, mutual_funds, etfs
 from .tools import commodities, currency, ipo, bonds, market, technicals
