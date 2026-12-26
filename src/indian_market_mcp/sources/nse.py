@@ -329,15 +329,18 @@ async def get_historical(symbol: str, series: str = "EQ", from_date: str = "", t
 
 def _yf_historical(symbol: str, from_date: str = "", to_date: str = "") -> dict:
     import yfinance as yf
+    from datetime import date, timedelta
     ticker = yf.Ticker(f"{symbol.upper()}.NS")
     kwargs = {"period": "6mo"}
     if from_date and to_date:
         parts_from = from_date.split("-")
         parts_to = to_date.split("-")
         if len(parts_from) == 3 and len(parts_to) == 3:
+            # Yahoo excludes the end date, so ask for one day more
+            end = date(int(parts_to[2]), int(parts_to[1]), int(parts_to[0])) + timedelta(days=1)
             kwargs = {
                 "start": f"{parts_from[2]}-{parts_from[1]}-{parts_from[0]}",
-                "end": f"{parts_to[2]}-{parts_to[1]}-{parts_to[0]}",
+                "end": end.isoformat(),
             }
     df = ticker.history(auto_adjust=False, **kwargs)
     data = []
